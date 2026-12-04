@@ -1,0 +1,12 @@
+project_id = "ranklocal"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public"]
+
+[functions.generate-review-reply]
+verify_jwt = true
+
+[functions.radar-search]
+verify_jwt = true
