@@ -14,7 +14,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 const MONTHLY_QUOTA_LIMIT = 150;
-const GEMINI_MODEL = 'gemini-2.5-flash';
+const GEMINI_MODEL = 'gemini-3.5-flash-lite';
 
 interface GenerateReplyRequest {
   business_id: string;
@@ -42,15 +42,10 @@ async function callGemini(apiKey: string, prompt: string): Promise<string> {
     },
   });
 
-  const endpoints = apiKey.startsWith('AQ.')
-    ? [
-        `https://aiplatform.googleapis.com/v1/publishers/google/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
-        `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
-      ]
-    : [
-        `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
-        `https://aiplatform.googleapis.com/v1/publishers/google/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
-      ];
+  const endpoints = [
+    `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
+    `https://aiplatform.googleapis.com/v1/publishers/google/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
+  ];
 
   let lastError = 'Erro desconhecido na API Gemini.';
   for (const url of endpoints) {

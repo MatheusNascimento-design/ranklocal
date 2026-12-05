@@ -13,7 +13,7 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-const GEMINI_MODEL = 'gemini-2.5-flash';
+const GEMINI_MODEL = 'gemini-3.5-flash-lite';
 
 interface RadarSearchPayload {
   action?: 'search' | 'generate_pitch';
@@ -101,15 +101,10 @@ REGRAS:
     generationConfig: { temperature: 0.7, maxOutputTokens: 480 },
   });
 
-  const endpoints = geminiApiKey.startsWith('AQ.')
-    ? [
-        `https://aiplatform.googleapis.com/v1/publishers/google/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(geminiApiKey)}`,
-        `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(geminiApiKey)}`,
-      ]
-    : [
-        `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(geminiApiKey)}`,
-        `https://aiplatform.googleapis.com/v1/publishers/google/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(geminiApiKey)}`,
-      ];
+  const endpoints = [
+    `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(geminiApiKey)}`,
+    `https://aiplatform.googleapis.com/v1/publishers/google/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(geminiApiKey)}`,
+  ];
 
   for (const url of endpoints) {
     const res = await fetch(url, {

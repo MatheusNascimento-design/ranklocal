@@ -155,7 +155,7 @@ export const AiGeneratorPage: React.FC = () => {
         <div>
           <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-700">
             <Sparkles className="h-3.5 w-3.5" />
-            Gemini 2.5 Flash • SEO Local
+            Gemini 3.5 Flash • SEO Local
           </span>
           <h1 className="mt-2 text-2xl font-extrabold tracking-tight text-slate-900">
             Gerador de Respostas IA
