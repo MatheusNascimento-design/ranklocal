@@ -148,6 +148,31 @@ export async function fetchAiResponses(
   return (data ?? []) as AiResponse[];
 }
 
+async function extractFunctionErrorMessage(
+  error: unknown,
+  fallback: string
+): Promise<string> {
+  if (error && typeof error === 'object' && 'context' in error) {
+    const ctx = (error as { context?: Response }).context;
+    if (ctx && typeof ctx.json === 'function') {
+      try {
+        const body = await ctx.clone().json();
+        if (body?.error) return String(body.error);
+        if (body?.message) return String(body.message);
+      } catch {
+        try {
+          const text = await ctx.clone().text();
+          if (text) return `${fallback} (${ctx.status}): ${text.slice(0, 140)}`;
+        } catch {
+          // ignore
+        }
+      }
+      return `${fallback} (HTTP ${ctx.status})`;
+    }
+  }
+  return error instanceof Error ? error.message : fallback;
+}
+
 export async function generateReviewReply(
   params: {
     business: Business;
@@ -202,7 +227,9 @@ export async function generateReviewReply(
   });
 
   if (error) {
-    throw new Error(error.message || 'Erro ao chamar função de geração com IA.');
+    throw new Error(
+      await extractFunctionErrorMessage(error, 'Erro ao chamar função de geração com IA.')
+    );
   }
 
   if (data?.error) {
@@ -393,7 +420,11 @@ export async function runRadarSearch(
     },
   });
 
-  if (error) throw new Error(error.message || 'Erro ao executar varredura no Radar.');
+  if (error) {
+    throw new Error(
+      await extractFunctionErrorMessage(error, 'Erro ao executar varredura no Radar.')
+    );
+  }
   if (data?.error) throw new Error(data.error);
 
   const allLeads = await fetchProspectedLeads(false);
@@ -422,7 +453,9 @@ export async function generateLeadPitch(
     },
   });
 
-  if (error) throw new Error(error.message || 'Erro ao gerar abordagem.');
+  if (error) {
+    throw new Error(await extractFunctionErrorMessage(error, 'Erro ao gerar abordagem.'));
+  }
   if (data?.error) throw new Error(data.error);
   return data.lead as ProspectedLead;
 }
