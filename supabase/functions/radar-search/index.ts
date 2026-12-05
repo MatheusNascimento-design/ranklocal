@@ -1,11 +1,22 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
-import { corsHeaders, jsonResponse } from '../_shared/cors.ts';
+
+const corsHeaders = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+};
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+  });
+}
 
 const GEMINI_MODEL = 'gemini-2.5-flash';
 
 interface RadarSearchPayload {
   action?: 'search' | 'generate_pitch';
-  // action = 'search'
   niche?: string;
   city_neighborhood?: string;
   radius_km?: number;
@@ -14,7 +25,6 @@ interface RadarSearchPayload {
   min_reviews?: number;
   only_unanswered?: boolean;
   only_with_phone?: boolean;
-  // action = 'generate_pitch'
   lead_id?: string;
 }
 
@@ -23,8 +33,6 @@ interface PlaceReview {
   text?: { text?: string };
   originalText?: { text?: string };
   authorAttribution?: { displayName?: string };
-  // Nota técnica: na Google Places API (New), o campo ownerResponse pode não ser retornado
-  // dependendo do recurso/versão da API. Verificamos quando disponível e marcamos para validação.
   ownerResponse?: { text?: string };
 }
 
@@ -88,26 +96,38 @@ REGRAS:
 - Formatação limpa para WhatsApp (pode usar *negrito* moderadamente).
 - Retorne APENAS o texto da mensagem pronta para colar no WhatsApp.`;
 
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(geminiApiKey)}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: { temperature: 0.7, maxOutputTokens: 480 },
-      }),
-    }
-  );
+  const body = JSON.stringify({
+    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    generationConfig: { temperature: 0.7, maxOutputTokens: 480 },
+  });
 
-  if (!res.ok) {
-    throw new Error('Falha ao gerar abordagem via Gemini.');
+  const endpoints = geminiApiKey.startsWith('AQ.')
+    ? [
+        `https://aiplatform.googleapis.com/v1/publishers/google/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(geminiApiKey)}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(geminiApiKey)}`,
+      ]
+    : [
+        `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(geminiApiKey)}`,
+        `https://aiplatform.googleapis.com/v1/publishers/google/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(geminiApiKey)}`,
+      ];
+
+  for (const url of endpoints) {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': geminiApiKey,
+      },
+      body,
+    });
+    if (res.ok) {
+      const data = await res.json();
+      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+      if (text) return text;
+    }
   }
 
-  const data = await res.json();
-  const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-  if (!text) throw new Error('Gemini retornou pitch vazio.');
-  return text;
+  throw new Error('Falha ao gerar abordagem via Gemini.');
 }
 
 Deno.serve(async (req: Request) => {
@@ -123,8 +143,8 @@ Deno.serve(async (req: Request) => {
 
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
     const supabaseAnonKey = Deno.env.get('SUPABASE_ANON_KEY')!;
-    const googlePlacesKey = Deno.env.get('GOOGLE_PLACES_API_KEY');
-    const geminiApiKey = Deno.env.get('GEMINI_API_KEY');
+    const googlePlacesKey = Deno.env.get('GOOGLE_PLACES_API_KEY')?.trim();
+    const geminiApiKey = Deno.env.get('GEMINI_API_KEY')?.trim();
 
     const supabase = createClient(supabaseUrl, supabaseAnonKey, {
       global: { headers: { Authorization: authHeader } },
@@ -139,7 +159,6 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: 'Sessão inválida ou expirada.' }, 401);
     }
 
-    // Verifica estritamente se usuário é admin (RF10 / RNF02)
     const { data: profile, error: profileError } = await supabase
       .from('profiles')
       .select('is_admin')
@@ -187,7 +206,6 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ lead: updated });
     }
 
-    // action === 'search'
     if (!googlePlacesKey) {
       return jsonResponse(
         { error: 'GOOGLE_PLACES_API_KEY não configurada nos Secrets do Supabase.' },
@@ -207,7 +225,6 @@ Deno.serve(async (req: Request) => {
     const onlyUnanswered = body.only_unanswered ?? true;
     const onlyWithPhone = body.only_with_phone ?? true;
 
-    // 1. Google Places API (New) — Text Search
     const searchRes = await fetch('https://places.googleapis.com/v1/places:searchText', {
       method: 'POST',
       headers: {
@@ -258,7 +275,10 @@ Deno.serve(async (req: Request) => {
       const sampleReviewer = sampleReviewObj?.authorAttribution?.displayName || null;
 
       const score = calculateOpportunityScore({
-        unansweredSampleCount: unansweredSampleCount === reviews.length && reviews.length > 0 ? unansweredSampleCount : 0,
+        unansweredSampleCount:
+          unansweredSampleCount === reviews.length && reviews.length > 0
+            ? unansweredSampleCount
+            : 0,
         rating,
         totalReviews,
         phone,

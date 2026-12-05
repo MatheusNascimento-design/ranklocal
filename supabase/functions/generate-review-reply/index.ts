@@ -1,5 +1,17 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
-import { corsHeaders, jsonResponse } from '../_shared/cors.ts';
+
+const corsHeaders = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+};
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+  });
+}
 
 const MONTHLY_QUOTA_LIMIT = 150;
 const GEMINI_MODEL = 'gemini-2.5-flash';
@@ -21,6 +33,51 @@ const TONE_INSTRUCTIONS: Record<GenerateReplyRequest['tone'], string> = {
     'Tom amigável e vendedor sutil. Agradeça pelo carinho e, de forma natural e elegante (sem parecer propaganda forçada), mencione outro serviço relacionado das palavras-chave da empresa para a próxima visita.',
 };
 
+async function callGemini(apiKey: string, prompt: string): Promise<string> {
+  const payload = JSON.stringify({
+    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    generationConfig: {
+      temperature: 0.72,
+      maxOutputTokens: 320,
+    },
+  });
+
+  const endpoints = apiKey.startsWith('AQ.')
+    ? [
+        `https://aiplatform.googleapis.com/v1/publishers/google/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
+      ]
+    : [
+        `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        `https://aiplatform.googleapis.com/v1/publishers/google/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
+      ];
+
+  let lastError = 'Erro desconhecido na API Gemini.';
+  for (const url of endpoints) {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: payload,
+    });
+
+    if (res.ok) {
+      const data = await res.json();
+      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+      if (text) return text;
+      lastError = 'A IA retornou uma resposta vazia.';
+      continue;
+    }
+
+    lastError = await res.text();
+    console.error('Gemini endpoint failed:', url.split('?')[0], res.status, lastError);
+  }
+
+  throw new Error(lastError);
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
@@ -34,7 +91,7 @@ Deno.serve(async (req: Request) => {
 
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
     const supabaseAnonKey = Deno.env.get('SUPABASE_ANON_KEY')!;
-    const geminiApiKey = Deno.env.get('GEMINI_API_KEY');
+    const geminiApiKey = Deno.env.get('GEMINI_API_KEY')?.trim();
 
     if (!geminiApiKey) {
       return jsonResponse({ error: 'GEMINI_API_KEY não configurada nos Secrets do Supabase.' }, 500);
@@ -64,7 +121,6 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: 'Tom de voz inválido.' }, 400);
     }
 
-    // 1. Buscar empresa (RLS garante que pertence ao usuário autenticado)
     const { data: business, error: bizError } = await supabase
       .from('businesses')
       .select('id, name, niche, city_neighborhood, keywords, contact_whatsapp')
@@ -75,7 +131,6 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: 'Empresa não encontrada ou acesso negado.' }, 404);
     }
 
-    // 2. Verificar cota mensal suave de 150 gerações (RNF04)
     const now = new Date();
     const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
 
@@ -101,7 +156,6 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    // 3. Montar prompt otimizado para SEO Local
     const keywordsList = (business.keywords ?? []).filter(Boolean).join(', ');
     const prompt = `Você é um especialista brasileiro em Reputação Online e SEO Local para Google Maps (Google Business Profile).
 
@@ -130,36 +184,14 @@ REGRAS DE SEO LOCAL E QUALIDADE:
 5. Use no máximo 1 emoji sutil (ou nenhum, no caso de tom de crise).
 6. Retorne APENAS o texto final da resposta, sem aspas, sem títulos e sem explicações extras.`;
 
-    const geminiRes = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(geminiApiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          generationConfig: {
-            temperature: 0.72,
-            maxOutputTokens: 320,
-          },
-        }),
-      }
-    );
-
-    if (!geminiRes.ok) {
-      const errBody = await geminiRes.text();
-      console.error('Gemini API error:', errBody);
-      return jsonResponse({ error: 'Erro ao gerar resposta com a IA Gemini.' }, 502);
+    let generatedReply: string;
+    try {
+      generatedReply = await callGemini(geminiApiKey, prompt);
+    } catch (geminiErr) {
+      console.error('Gemini API error:', geminiErr);
+      return jsonResponse({ error: 'Erro ao gerar resposta com a IA Gemini. Verifique sua GEMINI_API_KEY.' }, 502);
     }
 
-    const geminiData = await geminiRes.json();
-    const generatedReply: string =
-      geminiData?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() ?? '';
-
-    if (!generatedReply) {
-      return jsonResponse({ error: 'A IA retornou uma resposta vazia. Tente novamente.' }, 502);
-    }
-
-    // 4. Salvar no histórico (ai_responses)
     const { data: savedRecord, error: insertError } = await supabase
       .from('ai_responses')
       .insert({
