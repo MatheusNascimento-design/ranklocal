@@ -20,7 +20,7 @@ import {
   saveDemoState,
 } from './demoStore';
 import { supabase } from './supabase';
-import { isCurrentMonth, MONTHLY_AI_LIMIT, slugify } from './utils';
+import { calculateOpportunityScore, isCurrentMonth, MONTHLY_AI_LIMIT, slugify } from './utils';
 
 export interface SaveBusinessInput {
   id?: string;
@@ -458,6 +458,96 @@ export async function generateLeadPitch(
   }
   if (data?.error) throw new Error(data.error);
   return data.lead as ProspectedLead;
+}
+
+export interface CreateManualLeadInput {
+  business_name: string;
+  niche: string;
+  address: string;
+  phone: string;
+  rating: number | null;
+  total_reviews: number;
+  has_unanswered_reviews: boolean;
+  sample_reviewer_name: string;
+  sample_unanswered_review: string;
+  auto_generate_pitch: boolean;
+}
+
+export async function createManualLead(
+  input: CreateManualLeadInput,
+  isDemo: boolean
+): Promise<ProspectedLead> {
+  const unansweredSampleCount = input.has_unanswered_reviews ? 5 : 0;
+  const phoneClean = input.phone.trim() || null;
+  const score = calculateOpportunityScore({
+    unanswered_sample_count: unansweredSampleCount,
+    rating: input.rating,
+    total_reviews: input.total_reviews,
+    phone: phoneClean,
+  });
+
+  const placeId = `manual_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+  if (isDemo || !supabase) {
+    const state = loadDemoState();
+    const now = new Date().toISOString();
+    const newLead: ProspectedLead = {
+      id: `lead-${crypto.randomUUID().slice(0, 8)}`,
+      google_place_id: placeId,
+      business_name: input.business_name.trim(),
+      niche: input.niche.trim() || null,
+      address: input.address.trim() || null,
+      phone: phoneClean,
+      rating: input.rating,
+      total_reviews: input.total_reviews,
+      unanswered_sample_count: unansweredSampleCount,
+      opportunity_score: score,
+      sample_unanswered_review: input.sample_unanswered_review.trim() || null,
+      sample_reviewer_name: input.sample_reviewer_name.trim() || null,
+      generated_pitch: null,
+      status: 'new',
+      notes: '',
+      created_at: now,
+      updated_at: now,
+    };
+    if (input.auto_generate_pitch) {
+      newLead.generated_pitch = generateDemoTrojanPitch(newLead);
+    }
+    state.prospectedLeads.unshift(newLead);
+    saveDemoState(state);
+    return newLead;
+  }
+
+  const { data, error } = await supabase
+    .from('prospected_leads')
+    .insert({
+      google_place_id: placeId,
+      business_name: input.business_name.trim(),
+      niche: input.niche.trim() || null,
+      address: input.address.trim() || null,
+      phone: phoneClean,
+      rating: input.rating,
+      total_reviews: input.total_reviews,
+      unanswered_sample_count: unansweredSampleCount,
+      opportunity_score: score,
+      sample_unanswered_review: input.sample_unanswered_review.trim() || null,
+      sample_reviewer_name: input.sample_reviewer_name.trim() || null,
+      status: 'new',
+    })
+    .select()
+    .single();
+
+  if (error) throw new Error(error.message);
+
+  let created = data as ProspectedLead;
+  if (input.auto_generate_pitch) {
+    try {
+      created = await generateLeadPitch(created, false);
+    } catch {
+      // Se falhar a geração automática, mantém o lead salvo normalmente
+    }
+  }
+  return created;
 }
 
 export async function updateLead(

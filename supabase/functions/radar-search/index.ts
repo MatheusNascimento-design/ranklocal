@@ -47,6 +47,30 @@ interface GooglePlaceItem {
   reviews?: PlaceReview[];
 }
 
+interface SerperPlaceItem {
+  position?: number;
+  title?: string;
+  address?: string;
+  phoneNumber?: string;
+  phone?: string;
+  rating?: number;
+  ratingCount?: number;
+  reviews?: number;
+  cid?: string;
+  fid?: string;
+  placeId?: string;
+  category?: string;
+}
+
+interface SerperReviewItem {
+  rating?: number;
+  snippet?: string;
+  text?: string;
+  user?: { name?: string };
+  response?: unknown;
+  ownerResponse?: unknown;
+}
+
 function calculateOpportunityScore(params: {
   unansweredSampleCount: number;
   rating: number;
@@ -125,6 +149,33 @@ REGRAS:
   throw new Error('Falha ao gerar abordagem via Gemini.');
 }
 
+async function fetchSerperReviews(
+  serperApiKey: string,
+  place: SerperPlaceItem
+): Promise<SerperReviewItem[]> {
+  const payload: Record<string, string> = { gl: 'br', hl: 'pt-br' };
+  if (place.cid) payload.cid = String(place.cid);
+  else if (place.fid) payload.fid = place.fid;
+  else if (place.placeId) payload.placeId = place.placeId;
+  else return [];
+
+  try {
+    const res = await fetch('https://google.serper.dev/reviews', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-API-KEY': serperApiKey,
+      },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Array.isArray(data.reviews) ? (data.reviews as SerperReviewItem[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
@@ -138,6 +189,7 @@ Deno.serve(async (req: Request) => {
 
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
     const supabaseAnonKey = Deno.env.get('SUPABASE_ANON_KEY')!;
+    const serperApiKey = Deno.env.get('SERPER_API_KEY')?.trim();
     const googlePlacesKey = Deno.env.get('GOOGLE_PLACES_API_KEY')?.trim();
     const geminiApiKey = Deno.env.get('GEMINI_API_KEY')?.trim();
 
@@ -201,13 +253,6 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ lead: updated });
     }
 
-    if (!googlePlacesKey) {
-      return jsonResponse(
-        { error: 'GOOGLE_PLACES_API_KEY não configurada nos Secrets do Supabase.' },
-        500
-      );
-    }
-
     const niche = body.niche?.trim();
     const location = body.city_neighborhood?.trim();
     if (!niche || !location) {
@@ -220,98 +265,232 @@ Deno.serve(async (req: Request) => {
     const onlyUnanswered = body.only_unanswered ?? true;
     const onlyWithPhone = body.only_with_phone ?? true;
 
-    const searchRes = await fetch('https://places.googleapis.com/v1/places:searchText', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Goog-Api-Key': googlePlacesKey,
-        'X-Goog-FieldMask':
-          'places.id,places.displayName,places.formattedAddress,places.nationalPhoneNumber,places.internationalPhoneNumber,places.rating,places.userRatingCount,places.reviews',
-      },
-      body: JSON.stringify({
-        textQuery: `${niche} em ${location}`,
-        languageCode: 'pt-BR',
-        regionCode: 'BR',
-        pageSize: 20,
-      }),
-    });
+    const leadsToUpsert: Record<string, unknown>[] = [];
+    let totalScanned = 0;
 
-    if (!searchRes.ok) {
-      const errText = await searchRes.text();
-      console.error('Google Places API error:', errText);
-      return jsonResponse({ error: 'Falha ao consultar Google Places API (New).' }, 502);
-    }
-
-    const searchData = await searchRes.json();
-    const places: GooglePlaceItem[] = searchData.places ?? [];
-
-    const leadsToUpsert = [];
-
-    for (const place of places) {
-      const rating = Number(place.rating ?? 0);
-      const totalReviews = Number(place.userRatingCount ?? 0);
-      const phone = place.nationalPhoneNumber || place.internationalPhoneNumber || null;
-
-      if (rating < minRating || rating > maxRating) continue;
-      if (totalReviews < minReviews) continue;
-      if (onlyWithPhone && !phone) continue;
-
-      const reviews = (place.reviews ?? []).slice(0, 5);
-      const unansweredReviews = reviews.filter((r) => !r.ownerResponse?.text);
-      const unansweredSampleCount = unansweredReviews.length;
-
-      if (onlyUnanswered && unansweredSampleCount === 0) continue;
-
-      const sampleReviewObj =
-        unansweredReviews.find((r) => (r.text?.text || r.originalText?.text)?.trim()) ||
-        reviews[0];
-      const sampleText =
-        sampleReviewObj?.text?.text || sampleReviewObj?.originalText?.text || null;
-      const sampleReviewer = sampleReviewObj?.authorAttribution?.displayName || null;
-
-      const score = calculateOpportunityScore({
-        unansweredSampleCount:
-          unansweredSampleCount === reviews.length && reviews.length > 0
-            ? unansweredSampleCount
-            : 0,
-        rating,
-        totalReviews,
-        phone,
+    // =========================================================================
+    // PROVEDOR 1 (PREFERENCIAL GRATUITO): Serper.dev (2.500 buscas grátis)
+    // =========================================================================
+    if (serperApiKey) {
+      const serperRes = await fetch('https://google.serper.dev/maps', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-API-KEY': serperApiKey,
+        },
+        body: JSON.stringify({
+          q: `${niche} em ${location}`,
+          gl: 'br',
+          hl: 'pt-br',
+        }),
       });
 
-      let pitch: string | null = null;
-      if (geminiApiKey && sampleText && leadsToUpsert.length < 5) {
-        try {
-          pitch = await generateTrojanHorsePitch(geminiApiKey, {
-            business_name: place.displayName?.text ?? 'Empresa Local',
-            niche,
-            address: place.formattedAddress,
-            sample_reviewer_name: sampleReviewer,
-            sample_unanswered_review: sampleText,
-          });
-        } catch (pitchErr) {
-          console.warn('Pitch pre-generation skipped:', pitchErr);
-        }
+      if (!serperRes.ok) {
+        const errText = await serperRes.text();
+        console.error('Serper API error:', errText);
+        return jsonResponse(
+          { error: `Falha na API Serper (${serperRes.status}): verifique sua SERPER_API_KEY.` },
+          502
+        );
       }
 
-      leadsToUpsert.push({
-        google_place_id: place.id,
-        business_name: place.displayName?.text ?? 'Negócio sem nome',
-        niche,
-        address: place.formattedAddress ?? location,
-        phone,
-        rating,
-        total_reviews: totalReviews,
-        unanswered_sample_count: unansweredSampleCount,
-        opportunity_score: score,
-        sample_unanswered_review: sampleText,
-        sample_reviewer_name: sampleReviewer,
-        generated_pitch: pitch,
+      const serperData = await serperRes.json();
+      const places: SerperPlaceItem[] = serperData.places ?? [];
+      totalScanned = places.length;
+
+      let reviewsCheckedCount = 0;
+
+      for (const place of places) {
+        const rating = Number(place.rating ?? 0);
+        const totalReviews = Number(place.ratingCount ?? place.reviews ?? 0);
+        const phone = place.phoneNumber || place.phone || null;
+
+        if (rating < minRating || rating > maxRating) continue;
+        if (totalReviews < minReviews) continue;
+        if (onlyWithPhone && !phone) continue;
+
+        let unansweredSampleCount = 0;
+        let sampleText: string | null = null;
+        let sampleReviewer: string | null = null;
+
+        // Consulta /reviews para os primeiros 5 locais filtrados (economiza créditos Serper)
+        if (reviewsCheckedCount < 5) {
+          reviewsCheckedCount += 1;
+          const reviews = (await fetchSerperReviews(serperApiKey, place)).slice(0, 5);
+          if (reviews.length > 0) {
+            const unanswered = reviews.filter((r) => !r.response && !r.ownerResponse);
+            unansweredSampleCount = unanswered.length;
+            if (onlyUnanswered && unansweredSampleCount === 0) continue;
+
+            const chosen =
+              unanswered.find((r) => (r.snippet || r.text)?.trim()) || reviews[0];
+            sampleText = chosen?.snippet || chosen?.text || null;
+            sampleReviewer = chosen?.user?.name || null;
+          } else {
+            // Sem amostra de reviews retornada: mantém o lead para validação manual
+            unansweredSampleCount = 1;
+          }
+        } else {
+          unansweredSampleCount = 1;
+        }
+
+        const score = calculateOpportunityScore({
+          unansweredSampleCount,
+          rating,
+          totalReviews,
+          phone,
+        });
+
+        let pitch: string | null = null;
+        if (geminiApiKey && leadsToUpsert.length < 5) {
+          try {
+            pitch = await generateTrojanHorsePitch(geminiApiKey, {
+              business_name: place.title ?? 'Empresa Local',
+              niche: place.category || niche,
+              address: place.address ?? location,
+              sample_reviewer_name: sampleReviewer,
+              sample_unanswered_review: sampleText,
+            });
+          } catch (pitchErr) {
+            console.warn('Pitch pre-generation skipped:', pitchErr);
+          }
+        }
+
+        const uniquePlaceId =
+          place.placeId ||
+          (place.cid ? `serper_cid_${place.cid}` : null) ||
+          place.fid ||
+          `serper_${(place.title || 'lead').toLowerCase().replace(/[^a-z0-9]/g, '_').slice(0, 40)}_${totalReviews}`;
+
+        leadsToUpsert.push({
+          google_place_id: uniquePlaceId,
+          business_name: place.title ?? 'Negócio sem nome',
+          niche: place.category || niche,
+          address: place.address ?? location,
+          phone,
+          rating,
+          total_reviews: totalReviews,
+          unanswered_sample_count: unansweredSampleCount,
+          opportunity_score: score,
+          sample_unanswered_review: sampleText,
+          sample_reviewer_name: sampleReviewer,
+          generated_pitch: pitch,
+        });
+      }
+    }
+    // =========================================================================
+    // PROVEDOR 2 (ALTERNATIVO): Google Places API (New)
+    // =========================================================================
+    else if (googlePlacesKey) {
+      const searchRes = await fetch('https://places.googleapis.com/v1/places:searchText', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Goog-Api-Key': googlePlacesKey,
+          'X-Goog-FieldMask':
+            'places.id,places.displayName,places.formattedAddress,places.nationalPhoneNumber,places.internationalPhoneNumber,places.rating,places.userRatingCount,places.reviews',
+        },
+        body: JSON.stringify({
+          textQuery: `${niche} em ${location}`,
+          languageCode: 'pt-BR',
+          regionCode: 'BR',
+          pageSize: 20,
+        }),
       });
+
+      if (!searchRes.ok) {
+        const errText = await searchRes.text();
+        console.error('Google Places API error:', errText);
+        let detail = '';
+        try {
+          detail = JSON.parse(errText)?.error?.message || '';
+        } catch {
+          detail = errText.slice(0, 140);
+        }
+        return jsonResponse(
+          { error: `Falha na Google Places API (New): ${detail || searchRes.status}` },
+          502
+        );
+      }
+
+      const searchData = await searchRes.json();
+      const places: GooglePlaceItem[] = searchData.places ?? [];
+      totalScanned = places.length;
+
+      for (const place of places) {
+        const rating = Number(place.rating ?? 0);
+        const totalReviews = Number(place.userRatingCount ?? 0);
+        const phone = place.nationalPhoneNumber || place.internationalPhoneNumber || null;
+
+        if (rating < minRating || rating > maxRating) continue;
+        if (totalReviews < minReviews) continue;
+        if (onlyWithPhone && !phone) continue;
+
+        const reviews = (place.reviews ?? []).slice(0, 5);
+        const unansweredReviews = reviews.filter((r) => !r.ownerResponse?.text);
+        const unansweredSampleCount = unansweredReviews.length;
+
+        if (onlyUnanswered && unansweredSampleCount === 0) continue;
+
+        const sampleReviewObj =
+          unansweredReviews.find((r) => (r.text?.text || r.originalText?.text)?.trim()) ||
+          reviews[0];
+        const sampleText =
+          sampleReviewObj?.text?.text || sampleReviewObj?.originalText?.text || null;
+        const sampleReviewer = sampleReviewObj?.authorAttribution?.displayName || null;
+
+        const score = calculateOpportunityScore({
+          unansweredSampleCount:
+            unansweredSampleCount === reviews.length && reviews.length > 0
+              ? unansweredSampleCount
+              : 0,
+          rating,
+          totalReviews,
+          phone,
+        });
+
+        let pitch: string | null = null;
+        if (geminiApiKey && sampleText && leadsToUpsert.length < 5) {
+          try {
+            pitch = await generateTrojanHorsePitch(geminiApiKey, {
+              business_name: place.displayName?.text ?? 'Empresa Local',
+              niche,
+              address: place.formattedAddress,
+              sample_reviewer_name: sampleReviewer,
+              sample_unanswered_review: sampleText,
+            });
+          } catch (pitchErr) {
+            console.warn('Pitch pre-generation skipped:', pitchErr);
+          }
+        }
+
+        leadsToUpsert.push({
+          google_place_id: place.id,
+          business_name: place.displayName?.text ?? 'Negócio sem nome',
+          niche,
+          address: place.formattedAddress ?? location,
+          phone,
+          rating,
+          total_reviews: totalReviews,
+          unanswered_sample_count: unansweredSampleCount,
+          opportunity_score: score,
+          sample_unanswered_review: sampleText,
+          sample_reviewer_name: sampleReviewer,
+          generated_pitch: pitch,
+        });
+      }
+    } else {
+      return jsonResponse(
+        {
+          error:
+            'Configure SERPER_API_KEY (grátis em serper.dev) ou GOOGLE_PLACES_API_KEY nos Secrets do Supabase, ou use "+ Novo Lead Manual".',
+        },
+        500
+      );
     }
 
     if (leadsToUpsert.length === 0) {
-      return jsonResponse({ leads: [], total_scanned: places.length });
+      return jsonResponse({ leads: [], total_scanned: totalScanned });
     }
 
     const { data: savedLeads, error: upsertError } = await supabase
@@ -327,7 +506,7 @@ Deno.serve(async (req: Request) => {
 
     return jsonResponse({
       leads: savedLeads,
-      total_scanned: places.length,
+      total_scanned: totalScanned,
     });
   } catch (err) {
     console.error('Unhandled error in radar-search:', err);

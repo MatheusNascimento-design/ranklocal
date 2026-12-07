@@ -18,10 +18,12 @@ import {
   CheckCircle2,
   ShieldAlert,
   SlidersHorizontal,
+  Plus,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import {
+  createManualLead,
   fetchProspectedLeads,
   generateLeadPitch,
   LEAD_STATUS_META,
@@ -64,6 +66,22 @@ export const AdminRadarPage: React.FC = () => {
   const [viewMode, setViewMode] = useState<'list' | 'kanban'>('list');
   const [statusFilter, setStatusFilter] = useState<LeadStatus | 'all'>('all');
   const [searchQuery, setSearchQuery] = useState('');
+
+  // Manual Lead Modal (R$ 0 prospection)
+  const [showManualModal, setShowManualModal] = useState(false);
+  const [creatingManual, setCreatingManual] = useState(false);
+  const [manualForm, setManualForm] = useState({
+    business_name: '',
+    niche: 'Clínica Odontológica',
+    address: 'Serra - ES',
+    phone: '',
+    rating: '4.3',
+    total_reviews: '45',
+    has_unanswered_reviews: true,
+    sample_reviewer_name: '',
+    sample_unanswered_review: '',
+    auto_generate_pitch: true,
+  });
 
   // Pitch Modal RF12
   const [activeLead, setActiveLead] = useState<ProspectedLead | null>(null);
@@ -133,6 +151,48 @@ export const AdminRadarPage: React.FC = () => {
       showToast(err instanceof Error ? err.message : 'Erro na busca do Radar.', 'error');
     } finally {
       setScanning(false);
+    }
+  };
+
+  const handleCreateManualLead = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!manualForm.business_name.trim()) {
+      showToast('Informe o nome da empresa.', 'error');
+      return;
+    }
+    setCreatingManual(true);
+    try {
+      const parsedRating = manualForm.rating ? Number(manualForm.rating.replace(',', '.')) : null;
+      const created = await createManualLead(
+        {
+          business_name: manualForm.business_name,
+          niche: manualForm.niche,
+          address: manualForm.address,
+          phone: manualForm.phone,
+          rating: parsedRating && !Number.isNaN(parsedRating) ? parsedRating : null,
+          total_reviews: Math.max(0, Number(manualForm.total_reviews) || 0),
+          has_unanswered_reviews: manualForm.has_unanswered_reviews,
+          sample_reviewer_name: manualForm.sample_reviewer_name,
+          sample_unanswered_review: manualForm.sample_unanswered_review,
+          auto_generate_pitch: manualForm.auto_generate_pitch,
+        },
+        isDemoMode
+      );
+      setLeads((prev) => [created, ...prev]);
+      setShowManualModal(false);
+      setManualForm((prev) => ({
+        ...prev,
+        business_name: '',
+        phone: '',
+        sample_reviewer_name: '',
+        sample_unanswered_review: '',
+      }));
+      openLeadDrawer(created);
+      showToast('Lead salvo e abordagem "Cavalo de Troia" pronta!');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Erro ao cadastrar lead.', 'error');
+    } finally {
+      setCreatingManual(false);
     }
   };
 
@@ -221,7 +281,7 @@ export const AdminRadarPage: React.FC = () => {
         <div>
           <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 px-3 py-1 text-xs font-bold text-indigo-700">
             <Radar className="h-3.5 w-3.5" />
-            Painel Admin • Google Places API (New)
+            Painel Admin • Google Maps (Serper / Places)
           </span>
           <h1 className="mt-2 text-2xl font-extrabold tracking-tight text-slate-900">
             Radar de Prospecção Local
@@ -331,14 +391,32 @@ export const AdminRadarPage: React.FC = () => {
             </label>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowAdvanced((v) => !v)}
-            className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-700 hover:underline"
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5" />
-            {showAdvanced ? 'Ocultar filtros numéricos' : 'Nota, raio e mín. avaliações'}
-          </button>
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                setManualForm((prev) => ({
+                  ...prev,
+                  niche: filters.niche || prev.niche,
+                  address: filters.city_neighborhood || prev.address,
+                }));
+                setShowManualModal(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Novo Lead Manual (R$ 0)
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowAdvanced((v) => !v)}
+              className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-700 hover:underline"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              {showAdvanced ? 'Ocultar filtros numéricos' : 'Nota, raio e mín. avaliações'}
+            </button>
+          </div>
         </div>
 
         {showAdvanced && (
@@ -626,6 +704,202 @@ export const AdminRadarPage: React.FC = () => {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Manual Lead Modal */}
+      {showManualModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 backdrop-blur-sm sm:items-center sm:p-4"
+          onClick={() => setShowManualModal(false)}
+        >
+          <div
+            className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-t-3xl bg-white p-5 shadow-2xl sm:rounded-3xl sm:p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+              <div>
+                <h2 className="text-base font-extrabold text-slate-900">
+                  Cadastrar Lead Manual do Google Maps
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Copie do Google Maps grátis — calculamos o Score e geramos o “Cavalo de Troia”
+                  com IA na hora.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowManualModal(false)}
+                className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100"
+                aria-label="Fechar"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateManualLead} className="mt-4 space-y-3.5">
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-700">
+                  Nome da Empresa *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={manualForm.business_name}
+                  onChange={(e) =>
+                    setManualForm((f) => ({ ...f, business_name: e.target.value }))
+                  }
+                  placeholder="Ex: Clínica Odonto Sorriso"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-700">Nicho</label>
+                  <input
+                    type="text"
+                    value={manualForm.niche}
+                    onChange={(e) => setManualForm((f) => ({ ...f, niche: e.target.value }))}
+                    placeholder="Clínica Odontológica"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-700">
+                    Telefone / WhatsApp
+                  </label>
+                  <input
+                    type="tel"
+                    value={manualForm.phone}
+                    onChange={(e) => setManualForm((f) => ({ ...f, phone: e.target.value }))}
+                    placeholder="(27) 99999-9999"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-700">
+                  Bairro / Endereço
+                </label>
+                <input
+                  type="text"
+                  value={manualForm.address}
+                  onChange={(e) => setManualForm((f) => ({ ...f, address: e.target.value }))}
+                  placeholder="Laranjeiras, Serra - ES"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-700">
+                    Nota no Google
+                  </label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    min={1}
+                    max={5}
+                    value={manualForm.rating}
+                    onChange={(e) => setManualForm((f) => ({ ...f, rating: e.target.value }))}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-700">
+                    Total de Avaliações
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={manualForm.total_reviews}
+                    onChange={(e) =>
+                      setManualForm((f) => ({ ...f, total_reviews: e.target.value }))
+                    }
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-700">
+                  Nome de quem avaliou sem resposta (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={manualForm.sample_reviewer_name}
+                  onChange={(e) =>
+                    setManualForm((f) => ({ ...f, sample_reviewer_name: e.target.value }))
+                  }
+                  placeholder="Ex: Juliana Mendes"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-700">
+                  Cole 1 avaliação real sem resposta (opcional)
+                </label>
+                <textarea
+                  rows={3}
+                  value={manualForm.sample_unanswered_review}
+                  onChange={(e) =>
+                    setManualForm((f) => ({ ...f, sample_unanswered_review: e.target.value }))
+                  }
+                  placeholder="Cole o texto da avaliação do Google Maps para a IA criar a resposta personalizada..."
+                  className="w-full resize-none rounded-xl border border-slate-200 p-3 text-xs focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="space-y-2 rounded-xl bg-slate-50 p-3">
+                <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={manualForm.has_unanswered_reviews}
+                    onChange={(e) =>
+                      setManualForm((f) => ({
+                        ...f,
+                        has_unanswered_reviews: e.target.checked,
+                      }))
+                    }
+                    className="h-4 w-4 rounded border-slate-300 text-emerald-600"
+                  />
+                  Avaliações recentes sem resposta (+40 pts)
+                </label>
+                <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={manualForm.auto_generate_pitch}
+                    onChange={(e) =>
+                      setManualForm((f) => ({ ...f, auto_generate_pitch: e.target.checked }))
+                    }
+                    className="h-4 w-4 rounded border-slate-300 text-emerald-600"
+                  />
+                  Gerar abordagem “Cavalo de Troia” com IA Gemini automaticamente
+                </label>
+              </div>
+
+              <button
+                type="submit"
+                disabled={creatingManual}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-xs font-extrabold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-60"
+              >
+                {creatingManual ? (
+                  <>
+                    <RefreshCw className="h-4 w-4 animate-spin" />
+                    Salvando e gerando Cavalo de Troia...
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="h-4 w-4" />
+                    Salvar Lead e Gerar Abordagem
+                  </>
+                )}
+              </button>
+            </form>
+          </div>
         </div>
       )}
 
