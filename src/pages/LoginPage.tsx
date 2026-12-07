@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   MapPin,
   Sparkles,
@@ -9,6 +9,7 @@ import {
   Lock,
   User,
   ArrowRight,
+  ArrowLeft,
   Wand2,
   PlayCircle,
   CheckCircle2,
@@ -19,7 +20,11 @@ import { useToast } from '../contexts/ToastContext';
 type AuthMode = 'login' | 'signup' | 'magic';
 
 export const LoginPage: React.FC = () => {
-  const [mode, setMode] = useState<AuthMode>('login');
+  const [searchParams] = useSearchParams();
+  const initialTab = searchParams.get('tab');
+  const [mode, setMode] = useState<AuthMode>(
+    initialTab === 'signup' || initialTab === 'magic' ? initialTab : 'login'
+  );
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -68,6 +73,15 @@ export const LoginPage: React.FC = () => {
 
   return (
     <div className="flex min-h-screen flex-col justify-center bg-gradient-to-b from-emerald-50/70 via-slate-50 to-slate-100 px-4 py-8">
+      <div className="mx-auto mb-4 w-full max-w-4xl">
+        <Link
+          to="/vendas"
+          className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-500 transition hover:text-emerald-700"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          Voltar para a página inicial
+        </Link>
+      </div>
       <div className="mx-auto grid w-full max-w-4xl items-center gap-8 lg:grid-cols-2">
         {/* Left Hero / Value Prop */}
         <div className="space-y-5 text-center lg:text-left">
